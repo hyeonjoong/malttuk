@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.3 (2026-12-30)
+
+Fixes for stops that were lost or weakened by unusual input.
+
+- A very long command, such as `git commit -m` with a million letters, kept the hook busy past its 10 second limit, and Claude Code then ran the action. Long commands are now read quickly. If a check still takes longer than 6 seconds, the hook asks the person.
+- Half of an emoji (a lone surrogate) in a command turned a deny into a question. It stays a deny.
+- Empty, broken or non-UTF-8 input made the hook fail with exit code 1. It now ends quietly with 0. The same holds in a project folder that cannot be written to, where the rules are still shown and checked.
+
 ## 0.1.2 (2026-12-30)
 
 Fixes for actions that passed although a rule covers them.

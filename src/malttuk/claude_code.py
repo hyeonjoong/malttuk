@@ -6,7 +6,9 @@ import json
 import os
 import re
 import shutil
+import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -15,6 +17,8 @@ from .said import KEPT, directives, survives
 
 EVENTS = {"SessionStart": None, "UserPromptSubmit": None, "PreToolUse": "*", "PreCompact": None, "PostCompact": None}
 KEEP_SAID, SHOW_SAID = 60, 20
+SECONDS = 6  # less than the time limit in settings(), after which Claude Code would run the action
+LONE = re.compile("[\ud800-\udfff]")
 # Hook commands that connect wrote itself. An outdated one is replaced: an old path, or Python without -P.
 OURS = re.compile(r'"[^"]*malttuk(?:\.\w+)?" hook|"[^"]+"(?: -P)? -m malttuk hook')
 
@@ -92,14 +96,17 @@ def handle(d: dict) -> dict | str:
         rule, why = hit
         try:
             record(root, {"event": "stopped", "session": session, "action": rule.action, "rule": rule.text, "why": why})
-        except OSError as e:
-            print(f"malttuk could not write its log: {e}", file=sys.stderr)
+        except OSError:
+            pass  # a project that cannot be written to is still guarded
         reason = f"Rule set by the person: {rule.text} This action was stopped because of {why}. Do not look for another way to do the same thing. Tell the person what you wanted to do and why."
         return {"hookSpecificOutput": {"hookEventName": event, "permissionDecision": rule.action, "permissionDecisionReason": reason}}
     if event == "UserPromptSubmit":
         found = directives(str(d.get("prompt", "")))
         if found:
-            remember(root, session, found)
+            try:
+                remember(root, session, found)
+            except OSError:
+                pass  # the rules below still count
         soft = rule_text(rules, only_soft=True)
         return _say(event, f"Standing rules from {FILE}:\n{soft}" if soft else "")
     if event == "SessionStart":
@@ -119,22 +126,60 @@ def handle(d: dict) -> dict | str:
         said = [r.text for r in rules.rules] + recall(root, session)
         lost = [s for s in said if survives(s, summary) < KEPT]
         if said:
-            record(root, {"event": "compacted", "session": session, "rules": len(said), "missing_from_summary": lost})
+            try:
+                record(root, {"event": "compacted", "session": session, "rules": len(said), "missing_from_summary": lost})
+            except OSError:
+                pass
     return {}
 
 
+def _ask(note: str) -> dict:
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": note}}
+
+
+def _late(*_) -> None:
+    """End the hook with a question, because a hook that runs out of time lets the action through."""
+    os.write(1, (json.dumps(_ask(f"malttuk could not check this action within {SECONDS} seconds.")) + "\n").encode())
+    os._exit(0)
+
+
+def _in_time(d: dict) -> dict | str:
+    if d.get("hook_event_name") != "PreToolUse":
+        return handle(d)
+    if hasattr(signal, "setitimer"):
+        signal.signal(signal.SIGALRM, _late)
+        signal.setitimer(signal.ITIMER_REAL, SECONDS)
+        try:
+            return handle(d)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+    timer = threading.Timer(SECONDS, _late)
+    timer.daemon = True
+    timer.start()
+    try:
+        return handle(d)
+    finally:
+        timer.cancel()
+
+
 def hook() -> int:
-    d = None
     try:
         d = json.loads(sys.stdin.buffer.read().decode("utf-8"))
-        out = handle(d if isinstance(d, dict) else {})
+    except ValueError:
+        return 0  # no event, so nothing to check
+    try:
+        # Half of a surrogate pair cannot be written to the log or to the answer.
+        text = json.dumps(d, ensure_ascii=False)
+        if LONE.search(text):
+            d = json.loads(LONE.sub("\ufffd", text))
+        out = _in_time(d if isinstance(d, dict) else {})
     except Exception as e:  # a crash here must be visible, not silently wave actions through
         note = f"malttuk hook failed: {type(e).__name__}: {e}"
         print(note, file=sys.stderr)
         if not isinstance(d, dict) or d.get("hook_event_name") != "PreToolUse":
             return 1
         # Claude Code runs the action when a hook only fails, so ask the person.
-        out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": note}}
+        out = _ask(note)
     if out:
         text = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
         sys.stdout.buffer.write((text + "\n").encode("utf-8"))

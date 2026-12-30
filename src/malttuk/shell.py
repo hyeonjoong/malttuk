@@ -24,6 +24,9 @@ VALUES = {
 ASSIGN = re.compile(r"^[A-Za-z_]\w*\+?=")
 WORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "("}
 HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
+QUOTED = r"""'[^']*+'|"(?:[^"\\]|\\.)*+"|\\."""
+PIECE = re.compile(QUOTED, re.S)
+TOKEN = re.compile(r"[ \t\r\n]++|([;&|()<>]++)|((?:[^ \t\r\n;&|()<>'\"\\]++|" + QUOTED + ")++)", re.S)
 WRITERS = {"rm", "rmdir", "mv", "cp", "tee", "truncate", "chmod", "chown", "ln", "touch", "dd", "install", "shred", "unlink", "rsync", "patch"}
 
 
@@ -106,6 +109,28 @@ def _substitutions(text: str) -> list[str]:
     return out
 
 
+def _words(text: str) -> list[str]:
+    """Split as shlex does with punctuation_chars, in linear time. The time shlex needs grows with the square of the length of a word."""
+    out, at = [], 0
+    while at < len(text):
+        m = TOKEN.match(text, at)
+        if not m:
+            raise ValueError("No closing quotation")
+        at = m.end()
+        if m[1]:
+            out.append(m[1])
+        elif m[2]:
+            out.append(PIECE.sub(_unquote, m[2]))
+    return out
+
+
+def _unquote(m: re.Match) -> str:
+    p = m[0]
+    if p[0] == "'":
+        return p[1:-1]
+    return re.sub(r'\\(["\\])', r"\1", p[1:-1]) if p[0] == '"' else p[1:]
+
+
 def commands(text: str, depth: int = 0) -> list[list[str]]:
     """Every simple command as a list of words. Raises ValueError when the line cannot be read."""
     if depth > 6:
@@ -113,10 +138,8 @@ def commands(text: str, depth: int = 0) -> list[list[str]]:
     text, inner = _strip_heredocs(text.replace("\\\n", " "))
     text = _strip_comments(text)
     inner += _substitutions(text)
-    lex = shlex.shlex(text.replace("\n", " ; "), posix=True, punctuation_chars=";&|()<>")
-    lex.whitespace_split, lex.commenters = True, ""
     found, now = [], []
-    for w in [*lex, ";"]:
+    for w in [*_words(text.replace("\n", " ; ")), ";"]:
         if w and set(w) <= set(";&|()"):
             if now:
                 found.append(now)
