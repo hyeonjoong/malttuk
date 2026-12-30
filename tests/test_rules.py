@@ -3,12 +3,14 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
 from malttuk import RuleError, Rules
 from malttuk import claude_code as cc
 from malttuk.cli import main
+from malttuk.rules import glob
 from malttuk.said import directives, survives
 
 TOML = r"""
@@ -65,6 +67,35 @@ def test_checks(root):
     assert verdict(root, "mcp__slack__send_message", text="x")[0] == "ask"
     assert verdict(root, "Write", file_path="malttuk.toml", content="") == ("ask", "Only the person changes malttuk.toml and .malttuk.")
     assert verdict(root, "Bash", command="rm -r .malttuk")[0] == "ask"
+
+
+def test_paths_follow_the_folder_the_agent_is_in(root):
+    (root / "data").mkdir()
+    assert verdict(root, "Bash", start=root / "data", command="rm raw/a.csv")[0] == "deny"
+    assert verdict(root, "Bash", start=root / "sub", command="rm data/raw/a.csv") is None
+    assert verdict(root, "Bash", command="cd data/raw && rm a.csv")[0] == "deny"
+    assert verdict(root, "Bash", command="cd data && ls > raw/a.csv")[0] == "deny"
+    assert verdict(root, "Bash", command="cd sub && rm a.csv") is None
+
+
+def test_removing_the_folder_above_a_protected_one(root):
+    assert verdict(root, "Bash", command="rm -rf data")[0] == "deny"
+    assert verdict(root, "Bash", command="mv data old")[0] == "deny"
+    assert verdict(root, "Bash", command="rm -rf .")[0] == "deny"
+    for fine in ("rm -rf sub", "rm -rf data/out", "mv notes data", "rm -rf /tmp/x"):
+        assert verdict(root, "Bash", command=fine) is None, fine
+
+
+def test_a_pattern_without_a_folder_covers_every_folder(root):
+    assert verdict(root, "Write", file_path=str(root / "docs/a.md"), content="hi \U0001f600")[0] == "deny"
+    assert verdict(root, "Write", file_path=str(root / "docs/a.mdx"), content="hi \U0001f600") is None
+
+
+@pytest.mark.parametrize("pattern, path, want", [
+    ("data/**", "data", True), ("data/**", "data/a/b", True), ("data/*.csv", "data/x/a.csv", False), (".env", "a/.env", False), ("*.csv", "x/a.csv", True),
+])
+def test_glob(pattern, path, want):
+    assert bool(glob(pattern).fullmatch(path)) is want
 
 
 def test_applies_in_subfolders(root):
@@ -125,7 +156,24 @@ def test_hook_session(root):
     assert (root / ".malttuk/.gitignore").read_text() == "*\n"
 
 
-def test_hook_without_rules_is_silent(tmp_path):
+def test_a_stop_holds_when_the_log_cannot_be_written(root):
+    (root / ".malttuk").write_text("in the way", encoding="utf-8")
+    assert call(root, "PreToolUse", tool_name="Bash", tool_input={"command": "git push"})["permissionDecision"] == "deny"
+
+
+def test_a_crash_before_an_action_asks(root):
+    assert call(root, "PreToolUse", tool_name="Bash", tool_input="not a dict")["permissionDecision"] == "ask"
+
+
+def test_rules_hold_after_moving_out_of_the_project(root, tmp_path_factory, monkeypatch):
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(root))
+    other = tmp_path_factory.mktemp("other")
+    assert call(other, "PreToolUse", tool_name="Bash", tool_input={"command": "git push"})["permissionDecision"] == "deny"
+    assert call(other, "PreToolUse", tool_name="Bash", tool_input={"command": "rm data/raw/a.csv"}) == ""
+
+
+def test_hook_without_rules_is_silent(tmp_path, monkeypatch):
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     assert call(tmp_path, "PreToolUse", tool_name="Bash", tool_input={"command": "git push"}) == ""
     assert not (tmp_path / ".malttuk").exists()
 
@@ -146,6 +194,14 @@ def test_broken_rules_do_not_mean_no_rules(root):
 ])
 def test_directives(text, want):
     assert directives(text) == want
+
+
+def test_pasted_html_does_not_hang():
+    start = time.perf_counter()
+    for text in ("<br>\n" * 100_000, "<a " * 100_000, "<" + "a" * 300_000, "<p>x " * 100_000, "<b>x</b>" * 50_000):
+        directives(text)
+    assert time.perf_counter() - start < 5
+    assert directives("<br>\nNever edit the lock file.\n<log>never retry</log>") == ["Never edit the lock file."]
 
 
 def test_survives():
@@ -193,6 +249,28 @@ def test_connect_keeps_other_settings(tmp_path, monkeypatch):
     f.write_text("{ // comment\n}", encoding="utf-8")
     assert main(["connect"]) == 1
     assert f.read_text(encoding="utf-8") == "{ // comment\n}"
+
+
+def test_connect_replaces_its_own_outdated_command(tmp_path):
+    f = tmp_path / "s.json"
+    mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]}
+    old = cc.settings('"/old/python" -m malttuk hook')
+    old["PreToolUse"].append(mine)
+    f.write_text(json.dumps({"hooks": old}), encoding="utf-8")
+    assert cc.connect(f, '"/new/python" -P -m malttuk hook')
+    new = json.loads(f.read_text(encoding="utf-8"))["hooks"]
+    assert [e["hooks"][0]["command"] for e in new["PreToolUse"]] == ['"/new/python" -P -m malttuk hook', "mine"]
+    assert all(len(v) == 1 for k, v in new.items() if k != "PreToolUse")
+    assert not cc.connect(f, '"/new/python" -P -m malttuk hook')
+    assert cc.connect(f, '"/x/malttuk" hook')
+    assert "/old/python" in (tmp_path / "s.json.before-malttuk").read_text(encoding="utf-8")
+    assert "/new/python" in (tmp_path / "s.json.before-malttuk-2").read_text(encoding="utf-8")
+
+
+def test_add_in_a_subfolder_says_what_it_replaces(root, monkeypatch, capsys):
+    monkeypatch.chdir(root / "sub")
+    assert main(["add", "Only here"]) == main(["add", "And this"]) == 0
+    assert capsys.readouterr().out.count("no longer apply in this folder") == 1
 
 
 def test_mcp(root):

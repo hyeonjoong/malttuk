@@ -59,9 +59,12 @@ def _need() -> Rules:
 
 def run(a) -> int:
     if a.cmd == "add":
+        above = Rules.find("..") if not Path(FILE).exists() else None
         r = Rules.append(".", a.text, "ask" if a.ask else "deny", command=a.command, path=a.path, tool=a.tool, content=a.content, files=a.files)
         print(f"Added to {FILE}: {r.text}")
         print("It is checked before every action." if r.enforced else "It has no check, so it is a reminder that agents see with every message.")
+        if above:
+            print(f"Note: the rules in {above / FILE} no longer apply in this folder, because only the closest file counts.")
     elif a.cmd == "list":
         print(cc.rule_text(_need()) or "No rules yet.")
     elif a.cmd == "test":

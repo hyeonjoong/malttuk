@@ -26,11 +26,13 @@ malttuk add "푸시하지 말 것. 사람이 확인하고 푸시한다." --comma
 malttuk connect
 ```
 
-`connect`는 Claude Code 설정(`.claude/settings.local.json`)에 훅을 더합니다. 다른 설정은 그대로 두고 이전 파일의 사본을 남깁니다. 새 세션부터 적용됩니다.
+`connect`는 Claude Code 설정(`.claude/settings.local.json`)에 훅을 더합니다. 다른 설정은 그대로 두고 이전 파일의 사본을 남깁니다. 새 세션부터 적용됩니다. malttuk을 업데이트하거나 옮긴 뒤에는 한 번 더 실행하세요.
 
 규칙은 `malttuk.toml`에 있고 직접 고쳐도 됩니다. 명령(`command`), 파일 경로(`path`), 새로 쓰는 글(`content`), 도구 이름(`tool`)을 검사할 수 있습니다. 예시는 [examples/malttuk.toml](https://github.com/hyeonjoong/malttuk/blob/main/examples/malttuk.toml)에 있습니다.
 
-명령은 글자를 찾는 것이 아니라 셸 문장을 읽어서 판정합니다. `bash -c 'git push'`는 막고 `git commit -m "git push later"`는 막지 않습니다.
+명령은 글자를 찾는 것이 아니라 셸 문장을 읽어서 판정합니다. `bash -c 'git push'`는 막고 `git commit -m "git push later"`는 막지 않습니다. 옵션은 적은 그대로만 맞춰 보므로 `--force` 규칙은 `-f`를 막지 않습니다. 둘 다 막으려면 둘 다 적으세요.
+
+`path`와 `files`에서 `*`는 한 폴더 안에서만, `**`는 폴더를 넘어 맞춥니다. 폴더 없이 `*.md`라고 쓰면 모든 폴더의 md 파일이고, `data/raw`는 그 안의 모든 파일을 포함합니다. `malttuk.toml`은 가장 가까운 것 하나만 적용되므로, 하위 폴더에 따로 만들면 그 안에서는 위쪽 규칙이 적용되지 않습니다.
 
 ## 말로 한 규칙
 
@@ -45,6 +47,7 @@ malttuk audit ~/.claude/projects/프로젝트/세션.jsonl
 표현을 비교하는 방식이라 바꿔 쓴 문장도 빠진 것으로 셀 수 있습니다. 측정값이 아니라 훑어볼 목록으로 쓰세요.
 
 ## 한계
+
 - 잊어버리는 것을 막는 도구이고, 일부러 피해 가는 에이전트를 막지는 못합니다. 변수로 만든 명령이나 스크립트 안의 명령은 지나갑니다. 확실히 막아야 하면 권한 설정, 격리, 브랜치 보호를 쓰세요.
 - `malttuk.toml`이 깨지면 고칠 때까지 읽기를 뺀 모든 행동에 승인을 요청합니다.
 - 말로 한 규칙을 고르는 것은 문형 비교라 놓치거나 잘못 고르는 것이 있습니다.

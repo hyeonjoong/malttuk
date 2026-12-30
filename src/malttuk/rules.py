@@ -22,8 +22,11 @@ class RuleError(ValueError):
 
 
 def glob(pattern: str) -> re.Pattern:
-    """A path glob: ** crosses folders, * does not, a plain name also covers what is inside it."""
+    """A path glob: ** crosses folders, * does not, a plain name also covers what is inside it. *.md without a folder means every folder."""
     p = pattern.replace("\\", "/").removeprefix("./").rstrip("/")
+    p = p.removesuffix("/**") or p
+    if "/" not in p and re.search(r"[*?]", p):
+        p = "**/" + p
     rx = re.escape(p).replace(r"\*\*/", "(?:.*/)?").replace(r"\*\*", ".*").replace(r"\*", "[^/]*").replace(r"\?", "[^/]")
     return re.compile(rx + "(?:/.*)?", re.S)
 
@@ -76,8 +79,9 @@ class Rule:
     def enforced(self) -> bool:
         return bool(self.command or self.path or self.tool or self.content)
 
-    def broken_by(self, tool: str, given: dict, root: Path) -> str | None:
-        """What in this tool call breaks the rule, or None."""
+    def broken_by(self, tool: str, given: dict, root: Path, here: Path | None = None) -> str | None:
+        """What in this tool call breaks the rule, or None. Relative paths start at ``here``, the folder the agent is in."""
+        here = here or root
         for t in self.tool:
             if shell.fnmatchcase(tool, t):
                 return f"the tool {tool}"
@@ -94,9 +98,9 @@ class Rule:
                 except ValueError:
                     paths = [*paths, *line.split()]
             for p in paths:
-                if any(_under(p, g, root) for g in self.path):
+                if any(_under(p, g, root, here) for g in self.path):
                     return f"a change to {p}"
-        if self.content and (not self.files or any(_under(p, g, root) for p in _paths(tool, given) for g in self.files)):
+        if self.content and (not self.files or any(_under(p, g, root, here) for p in _paths(tool, given) for g in self.files)):
             for text in _texts(given):
                 for c in self.content:
                     m = re.search(c, text)
@@ -136,8 +140,13 @@ def _texts(given: dict) -> list[str]:
     return out
 
 
-def _under(p: str, pattern: str, root: Path) -> bool:
-    full = Path(os.path.normpath(root / os.path.expanduser(p)))
+def _under(p: str, pattern: str, root: Path, here: Path) -> bool:
+    if p.endswith("/**"):
+        full = Path(os.path.normpath(here / os.path.expanduser(p[:-3] or "/")))
+        fixed = re.split(r"[*?]", os.path.expanduser(pattern).replace("\\", "/"), maxsplit=1)
+        inside = root / (fixed[0] if len(fixed) == 1 else fixed[0].rpartition("/")[0])
+        return Path(os.path.normpath(inside)).is_relative_to(full)
+    full = Path(os.path.normpath(here / os.path.expanduser(p)))
     g = glob(os.path.expanduser(pattern))
     names = [full.as_posix()]
     for base, target in ((root, full), (_real(root), _real(full))):
@@ -159,8 +168,8 @@ GUARD = Rule("Only the person changes malttuk.toml and .malttuk.", "ask", path=[
 
 
 class Rules:
-    def __init__(self, root, rules: list[Rule]):
-        self.root, self.rules = Path(root), rules
+    def __init__(self, root, rules: list[Rule], here=None):
+        self.root, self.rules, self.here = Path(root), rules, Path(here or root)
 
     @staticmethod
     def find(start) -> Path | None:
@@ -180,11 +189,11 @@ class Rules:
         items = raw.pop("rule", [])
         if raw or not isinstance(items, list) or not all(isinstance(x, dict) for x in items):
             raise RuleError(f"{FILE} should only contain [[rule]] blocks.")
-        return cls(root, [Rule.parse(x) for x in items])
+        return cls(root, [Rule.parse(x) for x in items], Path(start).resolve())
 
     def check(self, tool: str, given: dict) -> tuple[Rule, str] | None:
         """The first rule this action breaks. Deny comes before ask."""
-        hits = [(r, why) for r in (*self.rules, GUARD) if (why := r.broken_by(tool, given, self.root))]
+        hits = [(r, why) for r in (*self.rules, GUARD) if (why := r.broken_by(tool, given, self.root, self.here))]
         return min(hits, key=lambda h: h[0].action != "deny", default=None)
 
     @staticmethod

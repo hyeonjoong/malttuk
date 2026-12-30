@@ -13,10 +13,25 @@ STRONG = re.compile(
 MAX_LEN, MIN_LEN = 300, 8
 
 
+def _without_tags(text: str) -> str:
+    """Cut <tag>...</tag> blocks. One search per tag without an end, so pasted HTML does not hang the hook."""
+    out, at, open_ended = [], 0, set()
+    for m in re.finditer(r"<([a-zA-Z][\w-]*+)[^<>]*+>", text):
+        if m.start() < at or m[1] in open_ended:
+            continue
+        end = text.find(f"</{m[1]}>", m.end())
+        if end < 0:
+            open_ended.add(m[1])
+        else:
+            out += [text[at : m.start()], "\n"]
+            at = end + len(m[1]) + 3
+    return "".join(out) + text[at:]
+
+
 def directives(text: str) -> list[str]:
     """Sentences that sound like standing instructions. Code, quotes and pasted blocks are skipped."""
     text = re.sub(r"```.*?(?:```|\Z)", "\n", text, flags=re.S)
-    text = re.sub(r"<([a-zA-Z][\w-]*)\b[^>]*>.*?</\1>", "\n", text, flags=re.S)
+    text = _without_tags(text)
     out: list[str] = []
     for line in text.split("\n"):
         if re.match(r"\s*(?:>|\||\$ |at |File |Traceback)", line):

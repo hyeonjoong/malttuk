@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 from fnmatch import fnmatchcase
@@ -16,22 +17,27 @@ WRAPPERS = {
 # Options that come before the subcommand and take a value.
 VALUES = {
     "git": {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}, "gh": {"-R", "--repo"}, "docker": {"-H", "--host", "-c", "--context", "-l"},
-    "kubectl": {"-n", "--namespace", "--context", "--kubeconfig", "-s"}, "npm": {"--prefix", "-w", "--workspace"}, "terraform": set(), "aws": {"--profile", "--region"},
+    "docker-compose": {"-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--project-directory"},
+    "kubectl": {"-n", "--namespace", "--context", "--kubeconfig", "-s"}, "npm": {"--prefix", "-w", "--workspace"}, "terraform": set(),
+    "aws": {"--profile", "--region", "--output", "--endpoint-url", "--query"},
 }
 ASSIGN = re.compile(r"^[A-Za-z_]\w*\+?=")
 WORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "("}
-HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
+HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
 WRITERS = {"rm", "rmdir", "mv", "cp", "tee", "truncate", "chmod", "chown", "ln", "touch", "dd", "install", "shred", "unlink", "rsync", "patch"}
 
 
 def _strip_heredocs(text: str) -> tuple[str, list[str]]:
     """Take heredoc bodies out. Bodies fed to a shell are returned as commands of their own."""
     lines, out, run, i = text.split("\n"), [], [], 0
+    last = {line.strip(): n for n, line in enumerate(lines)}
     while i < len(lines):
         line = lines[i]
-        out.append(HEREDOC.sub(" ", line))
         i += 1
-        for m in HEREDOC.finditer(line):
+        # Without a closing line it is no heredoc but something like $((1<<n)), and what follows are commands.
+        docs = [m for m in HEREDOC.finditer(line) if last.get(m[2], 0) >= i]
+        out.append(HEREDOC.sub(" ", line) if docs else line)
+        for m in docs:
             body = []
             while i < len(lines) and lines[i].strip() != m[2]:
                 body.append(lines[i])
@@ -43,6 +49,32 @@ def _strip_heredocs(text: str) -> tuple[str, list[str]]:
             elif not m[1]:
                 run += _substitutions("\n".join(body))
     return "\n".join(out), run
+
+
+def _strip_comments(text: str) -> str:
+    """Take comments out, so that an apostrophe in one does not start a quote that hides the next line."""
+    out, i, quotes = [], 0, [""]  # one open quote per level of ( )
+    while i < len(text):
+        c, quote = text[i], quotes[-1]
+        if c == "\\" and quote != "'":
+            out.append(text[i : i + 2])
+            i += 2
+            continue
+        if c == "(" and (not quote or quote == '"' and text[i - 1] == "$"):
+            quotes.append("")
+        elif quote:
+            quotes[-1] = "" if c == quote else quote
+        elif c in "'\"":
+            quotes[-1] = c
+        elif c == ")" and len(quotes) > 1:
+            quotes.pop()
+        elif c == "#" and (i == 0 or text[i - 1] in " \t\n;&|()"):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
 
 
 def _substitutions(text: str) -> list[str]:
@@ -79,6 +111,7 @@ def commands(text: str, depth: int = 0) -> list[list[str]]:
     if depth > 6:
         raise ValueError("nested too deeply")
     text, inner = _strip_heredocs(text.replace("\\\n", " "))
+    text = _strip_comments(text)
     inner += _substitutions(text)
     lex = shlex.shlex(text.replace("\n", " ; "), posix=True, punctuation_chars=";&|()<>")
     lex.whitespace_split, lex.commenters = True, ""
@@ -142,7 +175,7 @@ def _split(args: list[str], name: str) -> tuple[list[str], list[str]]:
             words += args[i + 1 :]
             break
         if a.startswith("-") and len(a) > 1:
-            if not words and a in VALUES.get(name, ()):
+            if not words and a in VALUES.get(name, ()) or name == "docker" and words == ["compose"] and a in VALUES["docker-compose"]:
                 i += 1
             else:
                 flags.append(a)
@@ -173,16 +206,34 @@ def matches(command: list[str], pattern: str) -> bool:
 
 
 def written_paths(text: str) -> list[str]:
-    """Paths a shell line plainly writes to or removes. A best effort: programs can write files in ways no parser sees."""
-    out = re.findall(r"(?:^|[^0-9&<>=-])\d?>{1,2}\|?\s*(['\"]?)([^\s'\"&;|()<>]+)\1", text)
-    paths = [p for _, p in out]
+    """Paths a shell line plainly writes to or removes. A best effort: programs can write files in ways no parser sees.
+    A folder that is removed or moved also comes back as folder/**, because everything in it goes along."""
+    out = re.findall(r"""(?:^|[^0-9&<>=-]|&(?=>))\d?>{1,2}\|?\s*(?:"([^"\s][^"\n]*)"|'([^'\s][^'\n]*)'|([^\s'"&;|()<>]+))""", text)
+    redirected = ["".join(p) for p in out]
+    paths, here, been = [], "", [""]
     for c in commands(text):
         name = c[0].rsplit("/", 1)[-1]
         words, flags = _split(c[1:], name)
-        if name in WRITERS:
+        before = len(paths)
+        if name in ("cd", "pushd"):
+            here = os.path.join(here, words[0]) if words and words[0] != "-" else ""
+            been.append(here)
+        elif name == "popd":
+            here = ""
+        elif name == "find" and "-delete" in c:
+            paths += words
+        elif name in WRITERS:
             paths += [w.removeprefix("of=") for w in (words[-1:] if name in ("cp", "rsync", "install") else words)]
+            if name == "mv" or name == "rm" and (_short(flags) & {"r", "R"} or "--recursive" in flags):
+                paths += [w.rstrip("/") + "/**" for w in (words[:-1] if name == "mv" else words)]
         elif name in ("sed", "perl", "gsed") and any(f.startswith("-") and "i" in f for f in flags):
             paths += words
         elif name == "git" and words[:1] in (["rm"], ["mv"], ["checkout"], ["restore"]):
             paths += words[1:]
-    return paths
+        paths[before:] = [_at(here, p) for p in paths[before:]]
+    # The order of redirections and cd is not known here, so every folder of the line counts.
+    return paths + [_at(d, p) for p in redirected for d in dict.fromkeys(been)]
+
+
+def _at(folder: str, path: str) -> str:
+    return path if path.startswith("~") else os.path.join(folder, path)

@@ -28,7 +28,7 @@ malttuk add "Do not push. The person reviews and pushes." --command "git push"
 malttuk connect
 ```
 
-`connect` adds hooks to `.claude/settings.local.json` for Claude Code, keeps your other settings and saves a copy of the old file. Start a new session and the rules apply. `malttuk test "git push"` shows what the rules say about a command without running it.
+`connect` adds hooks to `.claude/settings.local.json` for Claude Code, keeps your other settings and saves a copy of the old file. Run it again after an update or a move of malttuk. Start a new session and the rules apply. `malttuk test "git push"` shows what the rules say about a command without running it.
 
 ## Rules
 
@@ -65,7 +65,9 @@ rule = "Keep answers short and start with the conclusion."
 | `tool` | a tool by name |
 | none | nothing. It is a reminder with every message |
 
-`command` reads the shell line instead of searching it for text. `cd x && git -C y push`, `bash -c 'git push'` and `echo $(git push)` are stopped. `git commit -m "git push later"` is not. `rm -rf` also covers `rm -fr` and `rm -r -f`.
+`command` reads the shell line instead of searching it for text. `cd x && git -C y push`, `bash -c 'git push'` and `echo $(git push)` are stopped. `git commit -m "git push later"` is not. `rm -rf` also covers `rm -fr` and `rm -r -f`. Other spellings of a flag need their own entry: `--force` does not cover `-f`.
+
+In `path` and `files`, `*` stays inside one folder and `**` crosses folders. `*.md` without a folder means every folder, and `data/raw` covers everything in it. `.env` is the one next to `malttuk.toml`; write `**/.env` for all of them. Only the closest `malttuk.toml` counts, so one in a subfolder replaces the one above it there.
 
 ## Rules you say out loud
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
 import sys
 import time
@@ -13,6 +15,8 @@ from .said import KEPT, directives, survives
 
 EVENTS = {"SessionStart": None, "UserPromptSubmit": None, "PreToolUse": "*", "PreCompact": None, "PostCompact": None}
 KEEP_SAID, SHOW_SAID = 60, 20
+# Hook commands that connect wrote itself. An outdated one is replaced: an old path, or Python without -P.
+OURS = re.compile(r'"[^"]*malttuk(?:\.\w+)?" hook|"[^"]+"(?: -P)? -m malttuk hook')
 
 
 def _store(root: Path, session: str) -> Path:
@@ -57,12 +61,21 @@ def _say(event: str, text: str) -> dict:
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}} if text else {}
 
 
+def _project_rules(here: str) -> Rules | None:
+    project = os.environ.get("CLAUDE_PROJECT_DIR")
+    rules = Rules.load(project) if project else None
+    if rules:
+        rules.here = Path(here).resolve()
+    return rules
+
+
 def handle(d: dict) -> dict | str:
     """Answer one hook event. A dict is printed as JSON, a string as it is."""
     event, session = d.get("hook_event_name", ""), str(d.get("session_id", ""))
     start = d.get("cwd") or "."
     try:
-        rules = Rules.load(start)
+        # The agent may have moved to another folder. The rules of the project still hold.
+        rules = Rules.load(start) or _project_rules(start)
     except RuleError as e:
         # Broken rules must not turn into no rules.
         note = f"malttuk could not read the rules, so they are not being checked. {e}"
@@ -77,7 +90,10 @@ def handle(d: dict) -> dict | str:
         if not hit:
             return {}
         rule, why = hit
-        record(root, {"event": "stopped", "session": session, "action": rule.action, "rule": rule.text, "why": why})
+        try:
+            record(root, {"event": "stopped", "session": session, "action": rule.action, "rule": rule.text, "why": why})
+        except OSError as e:
+            print(f"malttuk could not write its log: {e}", file=sys.stderr)
         reason = f"Rule set by the person: {rule.text} This action was stopped because of {why}. Do not look for another way to do the same thing. Tell the person what you wanted to do and why."
         return {"hookSpecificOutput": {"hookEventName": event, "permissionDecision": rule.action, "permissionDecisionReason": reason}}
     if event == "UserPromptSubmit":
@@ -108,12 +124,17 @@ def handle(d: dict) -> dict | str:
 
 
 def hook() -> int:
+    d = None
     try:
         d = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         out = handle(d if isinstance(d, dict) else {})
     except Exception as e:  # a crash here must be visible, not silently wave actions through
-        print(f"malttuk hook failed: {type(e).__name__}: {e}", file=sys.stderr)
-        return 1
+        note = f"malttuk hook failed: {type(e).__name__}: {e}"
+        print(note, file=sys.stderr)
+        if not isinstance(d, dict) or d.get("hook_event_name") != "PreToolUse":
+            return 1
+        # Claude Code runs the action when a hook only fails, so ask the person.
+        out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": note}}
     if out:
         text = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
         sys.stdout.buffer.write((text + "\n").encode("utf-8"))
@@ -143,16 +164,23 @@ def connect(file: Path, command: str | None = None) -> bool:
             raise ValueError("hooks has an unexpected form")
     except (ValueError, AttributeError) as e:
         raise RuleError(f"{file} was not changed because it cannot be read: {e}") from e
-    changed = False
-    for event, entries in settings(command or default_command()).items():
+    changed, command = False, command or default_command()
+    for event, entries in settings(command).items():
         have = hooks.setdefault(event, [])
+        for h in [h for e in have if isinstance(e, dict) for h in e.get("hooks") or [] if isinstance(h, dict)]:
+            if h.get("command") != command and OURS.fullmatch(str(h.get("command"))):
+                h["command"], changed = command, True
         if "malttuk" not in json.dumps(have):
             have += entries
             changed = True
     if changed:
         file.parent.mkdir(parents=True, exist_ok=True)
         if old:
-            file.with_name(file.name + ".before-malttuk").write_text(old, encoding="utf-8")
+            copy, n = file.with_name(file.name + ".before-malttuk"), 1
+            while copy.exists():
+                n += 1
+                copy = file.with_name(f"{file.name}.before-malttuk-{n}")
+            copy.write_text(old, encoding="utf-8")
         file.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return changed
 
