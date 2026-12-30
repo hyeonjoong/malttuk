@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "malttuk"
-version = "0.1.0"
+version = "0.1.1"
 description = "Standing rules for AI agents that survive context compaction and are checked before every action."
 readme = "README.md"
 license = "MIT"

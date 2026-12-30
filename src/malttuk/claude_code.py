@@ -129,7 +129,8 @@ def settings(command: str) -> dict:
 
 def default_command() -> str:
     found = shutil.which("malttuk")
-    return f'"{found}" hook' if found else f'"{sys.executable}" -m malttuk hook'
+    # -P keeps Python from importing files of the project it runs in, such as a planted json.py.
+    return f'"{found}" hook' if found else f'"{sys.executable}" -P -m malttuk hook'
 
 
 def connect(file: Path, command: str | None = None) -> bool:
