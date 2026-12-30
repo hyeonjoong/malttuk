@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "malttuk"
+version = "0.1.0"
+description = "Standing rules for AI agents that survive context compaction and are checked before every action."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Hyeon-Joong Kim" }]
+requires-python = ">=3.11"
+dependencies = []
+keywords = ["agents", "guardrails", "claude-code", "hooks", "mcp", "context-compaction"]
+classifiers = ["Intended Audience :: Developers", "Programming Language :: Python :: 3", "Topic :: Software Development"]
+
+[project.optional-dependencies]
+mcp = ["mcp>=2.4,<3"]
+test = ["malttuk[mcp]", "pytest>=8", "pytest-xdist>=3"]
+
+[project.scripts]
+malttuk = "malttuk.cli:main"
+
+[project.urls]
+Source = "https://github.com/hyeonjoong/malttuk"
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "examples", "docs", "README.md", "README.ko.md", "CHANGELOG.md", "LICENSE"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 200
+lint.select = ["E", "F", "I", "B", "UP", "W"]

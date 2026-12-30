@@ -1,0 +1,25 @@
+# Checked before every action. Matched as a command, so a commit message that mentions it is fine.
+[[rule]]
+rule = "Do not push. The person reviews and pushes."
+command = ["git push", "gh pr merge"]
+
+# Stops edits, and shell lines that plainly write to these paths.
+[[rule]]
+rule = "Raw data is read-only."
+path = ["data/raw", "**/*.lock"]
+
+# Checks new text in Markdown files.
+[[rule]]
+rule = "No emoji in documents."
+content = "[\\U0001F300-\\U0001FAFF]"
+files = "*.md"
+
+# Asks the person each time instead of refusing.
+[[rule]]
+rule = "Ask before sending messages."
+tool = "mcp__*__send*"
+action = "ask"
+
+# No check, so it is a reminder that goes along with every message.
+[[rule]]
+rule = "Keep answers short and start with the conclusion."
